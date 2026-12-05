@@ -1,7 +1,8 @@
 name: Release binaries
 
-# Manual only: builds the dispatched commit for Linux and Windows and publishes
-# the archives as assets of the GitHub release for the requested tag.
+# Manual only: builds the dispatched commit for Linux and Windows, x64 and
+# arm64, and publishes the archives as assets of the GitHub release for the
+# requested tag.
 on:
   workflow_dispatch:
     inputs:
@@ -15,11 +16,19 @@ permissions:
 
 jobs:
   linux:
-    name: Linux x64
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    # Ubuntu 22.04 (glibc 2.35) keeps the binary usable on older distros than
-    # ubuntu-latest would.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    # Ubuntu 22.04 (glibc 2.35) keeps the binaries usable on older distros than
+    # the runner image would.
     container: ubuntu:22.04
     env:
       DEBIAN_FRONTEND: noninteractive
@@ -41,7 +50,7 @@ jobs:
           # MsQuic submodule and linked statically.
           cmake -S . -B build -G 'Unix Makefiles' \
             -DCMAKE_BUILD_TYPE=Release \
-            -DREACH_ARCH=x64 \
+            -DREACH_ARCH=${{ matrix.arch }} \
             -DQUIC_TLS_LIB=quictls \
             -DQUIC_BUILD_SHARED=off \
             -DNUMA= \
@@ -49,10 +58,10 @@ jobs:
           cmake --build build -j"$(nproc)"
       - name: Verify linkage
         run: |
-          bin=build/bin/x64fre/quicreach
+          bin=build/bin/${{ matrix.arch }}fre/quicreach
           file "$bin"
           ldd "$bin" | tee ldd.txt
-          # Only glibc may stay dynamic.
+          # Only glibc (and libatomic where the toolchain needs it) may stay dynamic.
           if grep -Eq 'not found|libnuma|libssl|libcrypto|libstdc\+\+|libgcc_s' ldd.txt; then
             echo "unexpected runtime dependency" >&2
             exit 1
@@ -68,23 +77,31 @@ jobs:
           fi
       - name: Reachability smoke test
         continue-on-error: true
-        run: build/bin/x64fre/quicreach www.cloudflare.com,www.google.com --req-all --stats
+        run: build/bin/${{ matrix.arch }}fre/quicreach www.cloudflare.com,www.google.com --req-all --stats
       - name: Package
         run: |
           mkdir -p dist/quicreach
-          cp build/bin/x64fre/quicreach LICENSE README.md dist/quicreach/
-          tar -C dist -czf "quicreach-${TAG}-linux-x64.tar.gz" quicreach
+          cp build/bin/${{ matrix.arch }}fre/quicreach LICENSE README.md dist/quicreach/
+          tar -C dist -czf "quicreach-${TAG}-linux-${{ matrix.arch }}.tar.gz" quicreach
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-x64
-          path: quicreach-${{ inputs.tag }}-linux-x64.tar.gz
+          name: linux-${{ matrix.arch }}
+          path: quicreach-${{ inputs.tag }}-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   windows:
-    name: Windows x64
-    runs-on: windows-latest
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -94,11 +111,11 @@ jobs:
           submodules: recursive
       - name: Build
         shell: pwsh
-        run: ./build.ps1 -Arch x64 -Tls schannel -Link static -Config Release
+        run: ./build.ps1 -Arch ${{ matrix.arch }} -Tls schannel -Link static -Config Release
       - name: Verify linkage
         shell: pwsh
         run: |
-          $exe = 'build/bin/x64fre/quicreach.exe'
+          $exe = 'build/bin/${{ matrix.arch }}fre/quicreach.exe'
           if (-not (Test-Path $exe)) { throw "$exe not found" }
           # Import names live in the PE as ASCII; MsQuic must not be one of them.
           $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
@@ -115,18 +132,18 @@ jobs:
       - name: Reachability smoke test
         continue-on-error: true
         shell: pwsh
-        run: build/bin/x64fre/quicreach www.cloudflare.com,www.google.com --req-all --stats
+        run: build/bin/${{ matrix.arch }}fre/quicreach.exe www.cloudflare.com,www.google.com --req-all --stats
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist/quicreach -Force | Out-Null
-          Copy-Item build/bin/x64fre/quicreach.exe, LICENSE, README.md dist/quicreach/
-          Compress-Archive -Path dist/quicreach -DestinationPath "quicreach-$env:TAG-windows-x64.zip"
+          Copy-Item build/bin/${{ matrix.arch }}fre/quicreach.exe, LICENSE, README.md dist/quicreach/
+          Compress-Archive -Path dist/quicreach -DestinationPath "quicreach-$env:TAG-windows-${{ matrix.arch }}.zip"
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-x64
-          path: quicreach-${{ inputs.tag }}-windows-x64.zip
+          name: windows-${{ matrix.arch }}
+          path: quicreach-${{ inputs.tag }}-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   release:
@@ -151,8 +168,8 @@ jobs:
           cat > notes.md <<EOF
           Unofficial binary build of microsoft/quicreach at ${GITHUB_SHA}.
 
-          - \`quicreach-${TAG}-linux-x64.tar.gz\`: x86_64, MsQuic and quictls statically linked, glibc 2.35+ (built on Ubuntu 22.04).
-          - \`quicreach-${TAG}-windows-x64.zip\`: x64, MsQuic statically linked with Schannel and the static CRT; no installer or VC++ redistributable required.
+          - \`quicreach-${TAG}-linux-x64.tar.gz\`, \`quicreach-${TAG}-linux-arm64.tar.gz\`: MsQuic and quictls statically linked, built on Ubuntu 22.04 (glibc 2.35+).
+          - \`quicreach-${TAG}-windows-x64.zip\`, \`quicreach-${TAG}-windows-arm64.zip\`: MsQuic statically linked with Schannel and the static CRT; no installer or VC++ redistributable required.
           EOF
           # gh ignores --target when the tag already exists, and a fork inherits
           # upstream tags, so point the tag at the built commit first.
