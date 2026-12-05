@@ -103,10 +103,15 @@ jobs:
           # Import names live in the PE as ASCII; MsQuic must not be one of them.
           $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
           if ($text -match 'msquic\.dll') { throw 'quicreach.exe imports msquic.dll; MsQuic is not statically linked' }
+          # --version prints and exits 1 because no host name is given; any other
+          # status means the binary failed to load. Keep that status from ending
+          # the step: the pwsh shell exits with $LASTEXITCODE.
+          $PSNativeCommandUseErrorActionPreference = $false
           $out = & $exe --version
           $code = $LASTEXITCODE
           $out | Write-Host
           if ($code -ne 1) { throw "expected exit code 1 from --version, got $code" }
+          exit 0
       - name: Reachability smoke test
         continue-on-error: true
         shell: pwsh
