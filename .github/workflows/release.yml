@@ -154,8 +154,14 @@ jobs:
           - \`quicreach-${TAG}-linux-x64.tar.gz\`: x86_64, MsQuic and quictls statically linked, glibc 2.35+ (built on Ubuntu 22.04).
           - \`quicreach-${TAG}-windows-x64.zip\`: x64, MsQuic statically linked with Schannel and the static CRT; no installer or VC++ redistributable required.
           EOF
+          # gh ignores --target when the tag already exists, and a fork inherits
+          # upstream tags, so point the tag at the built commit first.
+          if ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" -q .object.sha 2>/dev/null) && [ "$ref" != "$GITHUB_SHA" ]; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --clobber
+            gh release edit "$TAG" --title "quicreach $TAG" --notes-file notes.md
           else
             gh release create "$TAG" assets/* --target "$GITHUB_SHA" --title "quicreach $TAG" --notes-file notes.md
           fi
