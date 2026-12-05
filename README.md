@@ -1,3 +1,7 @@
+> **Fork note:** this fork publishes prebuilt binaries; the source is otherwise unchanged from [microsoft/quicreach](https://github.com/microsoft/quicreach).
+> The only addition is [`.github/workflows/release.yml`](.github/workflows/release.yml), a manually triggered workflow that builds static binaries from the current tree and uploads them to [Releases](https://github.com/thejjw/quicreach/releases):
+> Linux x64/arm64 (MsQuic + quictls static, glibc 2.35+) and Windows x64/arm64 (MsQuic static with Schannel, static CRT).
+
 # quicreach
 
 [![Dashboard](https://img.shields.io/static/v1?label=Reachability&message=Dashboard&color=blue)](https://microsoft.github.io/quicreach/)
