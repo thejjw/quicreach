@@ -1,0 +1,154 @@
+name: Release binaries
+
+# Manual only: builds the dispatched commit for Linux and Windows and publishes
+# the archives as assets of the GitHub release for the requested tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (created at the dispatched commit when missing)'
+        required: true
+        default: v1.5.0
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Ubuntu 22.04 (glibc 2.35) keeps the binary usable on older distros than
+    # ubuntu-latest would.
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates cmake git perl
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          # NUMA= (already-set cache entry) makes MsQuic skip libnuma detection,
+          # which drops the libnuma.so.1 runtime dependency. Static libstdc++/
+          # libgcc drop the C++ runtime dependency; quictls is built from the
+          # MsQuic submodule and linked statically.
+          cmake -S . -B build -G 'Unix Makefiles' \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREACH_ARCH=x64 \
+            -DQUIC_TLS_LIB=quictls \
+            -DQUIC_BUILD_SHARED=off \
+            -DNUMA= \
+            -DCMAKE_EXE_LINKER_FLAGS='-static-libstdc++ -static-libgcc'
+          cmake --build build -j"$(nproc)"
+      - name: Verify linkage
+        run: |
+          bin=build/bin/x64fre/quicreach
+          file "$bin"
+          ldd "$bin" | tee ldd.txt
+          # Only glibc may stay dynamic.
+          if grep -Eq 'not found|libnuma|libssl|libcrypto|libstdc\+\+|libgcc_s' ldd.txt; then
+            echo "unexpected runtime dependency" >&2
+            exit 1
+          fi
+          # --version prints and exits 1 because no host name is given; any
+          # other status means the binary failed to load.
+          code=0
+          out=$("$bin" --version) || code=$?
+          echo "$out"
+          if [ "$code" -ne 1 ]; then
+            echo "expected exit code 1 from --version, got $code" >&2
+            exit 1
+          fi
+      - name: Reachability smoke test
+        continue-on-error: true
+        run: build/bin/x64fre/quicreach www.cloudflare.com,www.google.com --req-all --stats
+      - name: Package
+        run: |
+          mkdir -p dist/quicreach
+          cp build/bin/x64fre/quicreach LICENSE README.md dist/quicreach/
+          tar -C dist -czf "quicreach-${TAG}-linux-x64.tar.gz" quicreach
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-x64
+          path: quicreach-${{ inputs.tag }}-linux-x64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1 -Arch x64 -Tls schannel -Link static -Config Release
+      - name: Verify linkage
+        shell: pwsh
+        run: |
+          $exe = 'build/bin/x64fre/quicreach.exe'
+          if (-not (Test-Path $exe)) { throw "$exe not found" }
+          # Import names live in the PE as ASCII; MsQuic must not be one of them.
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          if ($text -match 'msquic\.dll') { throw 'quicreach.exe imports msquic.dll; MsQuic is not statically linked' }
+          $out = & $exe --version
+          $code = $LASTEXITCODE
+          $out | Write-Host
+          if ($code -ne 1) { throw "expected exit code 1 from --version, got $code" }
+      - name: Reachability smoke test
+        continue-on-error: true
+        shell: pwsh
+        run: build/bin/x64fre/quicreach www.cloudflare.com,www.google.com --req-all --stats
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/quicreach -Force | Out-Null
+          Copy-Item build/bin/x64fre/quicreach.exe, LICENSE, README.md dist/quicreach/
+          Compress-Archive -Path dist/quicreach -DestinationPath "quicreach-$env:TAG-windows-x64.zip"
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x64
+          path: quicreach-${{ inputs.tag }}-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish
+        run: |
+          cat > notes.md <<EOF
+          Unofficial binary build of microsoft/quicreach at ${GITHUB_SHA}.
+
+          - \`quicreach-${TAG}-linux-x64.tar.gz\`: x86_64, MsQuic and quictls statically linked, glibc 2.35+ (built on Ubuntu 22.04).
+          - \`quicreach-${TAG}-windows-x64.zip\`: x64, MsQuic statically linked with Schannel and the static CRT; no installer or VC++ redistributable required.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+          else
+            gh release create "$TAG" assets/* --target "$GITHUB_SHA" --title "quicreach $TAG" --notes-file notes.md
+          fi
