@@ -28,7 +28,7 @@ jobs:
       - name: Install toolchain
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates cmake git perl
+          apt-get install -y --no-install-recommends build-essential ca-certificates cmake file git perl
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
